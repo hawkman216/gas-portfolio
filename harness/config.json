@@ -3,7 +3,7 @@
   "progressFile": "docs/進捗.md",
   "testCommand": "npm test",
   "testRunner": "npx vitest run",
-  "watch": ["src", "test"],
+  "watch": ["demos", "test"],
   "maxStopRetries": 3,
   "allowedEmailDomains": ["example.com", "example.org", "example.net", "example.jp", "example.co.jp", "users.noreply.github.com"],
   "allowedEmails": ["noreply@anthropic.com"],

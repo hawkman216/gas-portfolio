@@ -4,15 +4,17 @@
 > **このリポジトリは公開される前提**。個人情報・顧客の情報・認証情報を一切書かない。
 
 ## このプロジェクト
-- Google Apps Script（GAS）の小規模な業務自動化。`src/` が GAS に反映されるコード、`test/` が手元で動くテスト。
+- Google Apps Script（GAS）の小規模な業務自動化の**デモ集**。デモは `demos/<デモ名>/` に1つずつ置き、それぞれが別の GAS プロジェクト（`src/` が GAS に反映されるコード、`test/` が手元で動くテスト、`docs/` が仕様とテストケース、`.clasp.json.example` が clasp の設定の見本）。
+- 全デモ共通のテスト用の道具は `test/helpers/`。`loadGas('<デモ名>', 偽物)` でそのデモの `src/` だけを読み込む。
+- 新しいデモを作るときは `demos/sample-summary/` と同じ形にする（`test/structure.test.js` が形を確かめる）。デモを足したら、ルートの `README.md` のデモ一覧に1行足す。
 - 機能を作るときは、スキル `gas-feature` の手順（仕様 → テストケース → テスト → 実装 → `npm test` → README）に従う。
 
 ## コマンド
 - `npm test`：Vitest でテストを実行し、結果を `harness/state/` に記録する
-- `clasp push`：`src/` を GAS に反映する（**ユーザーが実行**。テストが古いとフック H3 が止める）
+- `clasp push`：`demos/<デモ名>/` に移動してから実行し、そのデモの `src/` を GAS に反映する（**ユーザーが実行**。テストが古いとフック H3 が止める）
 
 ## コードの書き方
-- `src/` のファイルは GAS と同じく**すべて同じグローバル空間**で動く。`import`／`require`／`module.exports` は使わない。
+- 各デモの `src/` のファイルは GAS と同じく**すべて同じグローバル空間**で動く。`import`／`require`／`module.exports` は使わない。
 - 計算・整形・判定は純粋な関数に分け、`SpreadsheetApp` などに触る関数は薄くし、テストでは偽物（`test/helpers/fakes.js`）を渡す。
 - 設定値（シート ID・通知先など）はコードに書かず、スクリプトプロパティに置く。
 

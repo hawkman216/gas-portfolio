@@ -1,21 +1,29 @@
-# GAS プロジェクトの雛形
+# GAS 業務自動化ポートフォリオ
 
-Google Apps Script の自動化を「テストつき」で作るための雛形です。AIエージェント（Claude Code・Codex）用のハーネスが入っています。
+Google Apps Script（GAS）で、スプレッドシートや Gmail を使った「毎日の手作業」を自動化するデモ集です。
+どのデモも、**架空のデータ**で動かしたものです。各デモの README に、できること・作業前後の画面・使い方・テストの結果を載せています。
 
-## 使い方
-1. 親リポジトリ（Eco_Independent）で作成する：`node harness/new-gas-project.mjs <作成先のフォルダ>`
-2. 作成先で `npm install`
-3. `npm test`（サンプルのテストが通ることを確認）
-4. `.clasp.json.example` を `.clasp.json` にコピーして、スクリプト ID を入れる
-5. `clasp push` で GAS に反映する
+## デモ一覧
 
-## 構成
+| デモ | できること | 状態 |
+|---|---|---|
+| [sample-summary](demos/sample-summary/) | 明細をカテゴリごとに合計して、別のシートに書き出す（雛形のサンプル） | サンプル |
+
+## このリポジトリの作り
 | パス | 中身 |
 |---|---|
-| `src/` | GAS に反映するコード（`Code.js` はサンプル：明細をカテゴリごとに集計） |
-| `test/` | Vitest のテスト。`helpers/load-gas.js` が `src/` を GAS と同じ形で読み込み、`helpers/fakes.js` が GAS のサービスの偽物 |
-| `docs/` | 機能ごとの `spec.md`・`test-cases.md` |
-| `harness/` | フック（作成時にコピーされる）と設定 |
-| `AGENTS.md`・`CLAUDE.md` | AI 向けのルール |
+| `demos/<デモ名>/src/` | GAS に反映するコード（デモごとに別の GAS プロジェクト） |
+| `demos/<デモ名>/test/` | そのデモの自動テスト（Vitest） |
+| `demos/<デモ名>/docs/` | 仕様（`spec.md`）とテストケース（`test-cases.md`） |
+| `demos/<デモ名>/.clasp.json.example` | clasp の設定の見本 |
+| `test/helpers/` | 全デモで共通のテスト用の道具（GAS と同じ読み込み方・GAS のサービスの偽物） |
+| `harness/` | AI エージェント用のフックと設定 |
 
-> このファイルは、デモを作ったらデモの説明（何ができるか・作業前後のスクリーンショット・使い方・テスト結果）に書き換えてください。
+## 使い方（開発者向け）
+```bash
+npm install
+npm test                      # 全デモのテスト
+cd demos/<デモ名>
+cp .clasp.json.example .clasp.json   # スクリプト ID を入れる（.clasp.json は Git に入らない）
+clasp push                    # そのデモだけを GAS に反映
+```
