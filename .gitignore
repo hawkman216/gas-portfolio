@@ -1,0 +1,7 @@
+node_modules/
+harness/state/
+.clasp.json
+.clasprc.json
+.env
+.env.*
+!.env.example

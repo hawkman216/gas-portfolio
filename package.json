@@ -1,0 +1,14 @@
+{
+  "name": "gas-project",
+  "private": true,
+  "type": "module",
+  "description": "GAS（Google Apps Script）の開発用プロジェクト。src/ を clasp で反映し、test/ を Vitest で実行する",
+  "scripts": {
+    "test": "node harness/run-tests.mjs",
+    "sync-skills": "node harness/sync-skills.mjs"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  },
+  "engines": { "node": ">=20" }
+}

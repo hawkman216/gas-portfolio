@@ -1,0 +1,11 @@
+{
+  "$comment": "GAS プロジェクト用のハーネス設定。testRunner は npm test の中身、watch は H3・H4 が変更を監視するパス",
+  "progressFile": "docs/進捗.md",
+  "testCommand": "npm test",
+  "testRunner": "npx vitest run",
+  "watch": ["src", "test"],
+  "maxStopRetries": 3,
+  "allowedEmailDomains": ["example.com", "example.org", "example.net", "example.jp", "example.co.jp", "users.noreply.github.com"],
+  "allowedEmails": ["noreply@anthropic.com"],
+  "ignorePaths": []
+}

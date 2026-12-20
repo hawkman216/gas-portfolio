@@ -1,0 +1,54 @@
+{
+  "description": "Eco_Independent のハーネス（H1〜H4）。中身は harness/hooks/ の Node.js スクリプトで、Claude Code と共通。Windows ではリポジトリのルートで Codex を起動すること（commandWindows は相対パス）",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/session-start.mjs\"",
+            "commandWindows": "node harness/hooks/session-start.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(apply_patch|Edit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/guard-write.mjs\"",
+            "commandWindows": "node harness/hooks/guard-write.mjs",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/guard-shell.mjs\"",
+            "commandWindows": "node harness/hooks/guard-shell.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/stop-tests.mjs\"",
+            "commandWindows": "node harness/hooks/stop-tests.mjs",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}

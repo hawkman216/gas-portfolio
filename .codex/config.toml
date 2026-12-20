@@ -1,0 +1,4 @@
+# Codex のプロジェクト設定（このプロジェクトを「信頼」したときだけ読み込まれる）
+# 方針は docs/ハーネス設計書.md §5-4 と同じ：リポジトリの中だけ書ける／危ない操作は確認してから
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
