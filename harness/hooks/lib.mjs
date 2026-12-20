@@ -134,7 +134,8 @@ export function testsUpToDate(root, config) {
   const last = readState(root, 'last-test.json', null);
   if (!last || !last.ok) return { upToDate: false, reason: last ? 'failed' : 'never' };
   const newest = newestMtime(root, config.watch);
-  if (newest > last.time) return { upToDate: false, reason: 'changed' };
+  // mtime は小数のミリ秒、記録した時刻は整数のミリ秒なので、同じミリ秒内の書き込みを「変更あり」と誤らないよう切り捨てて比べる
+  if (Math.floor(newest) > last.time) return { upToDate: false, reason: 'changed' };
   return { upToDate: true };
 }
 
