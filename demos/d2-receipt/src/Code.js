@@ -24,6 +24,7 @@ var D2 = {
   DEFAULT_LIMIT: 30,
   DEFAULT_WAIT_DAYS: 14,
   MIME_PDF: 'application/pdf',
+  MIME_GDOC: 'application/vnd.google-apps.document',
   SETTING_KEYS: ['団体名', '所在地', '発行者', '申込みのシート名', '保存フォルダのURL', 'ひな形のURL',
     '送信モード', '1回の上限', '入金待ちの日数', 'メールの件名', 'メールの本文']
 };
@@ -206,6 +207,9 @@ function planIssues(rows, idx, settings, now) {
     var action = decideAction(app, now);
     if (action === 'done') continue;
     var errs = validateApplication(app, settings.kinds);
+    if (action === 'reissue' && !parseDate(app.paidOnRaw) && errs.indexOf('入金日が読めません') < 0) {
+      errs.push('入金日が空です');
+    }
     if (errs.length > 0) {
       errors.push({ row: rowNo, name: app.name, message: errs.join('／'), action: action });
       continue;
@@ -391,15 +395,28 @@ function yearFolder_(folder, year) {
   return it.hasNext() ? it.next() : folder.createFolder(String(year));
 }
 
+/**
+ * 本文の差し込み位置を、値をそのまま（$ や \ も文字として）入れ替える。
+ * replaceText の置き換え文字は特別な意味を持つ記号があるので使わない
+ */
+function replaceLiteral_(body, pattern, value) {
+  var found = body.findText(pattern);
+  while (found) {
+    var text = found.getElement().asText();
+    var start = found.getStartOffset();
+    text.deleteText(start, found.getEndOffsetInclusive());
+    if (value !== '') text.insertText(start, value);
+    found = body.findText(pattern);
+  }
+}
+
 /** ひな形をコピーして差し込み、PDF にして年のフォルダに保存する。一時的な文書は消す */
 function createPdf_(services, templateFile, folder, fileName, values) {
   var copy = templateFile.makeCopy('作業中_' + fileName, folder);
   try {
     var doc = services.DocumentApp.openById(copy.getId());
     var body = doc.getBody();
-    for (var key in values) {
-      body.replaceText('\\{\\{' + key + '\\}\\}', String(values[key]));
-    }
+    for (var key in values) replaceLiteral_(body, '\\{\\{' + key + '\\}\\}', String(values[key]));
     doc.saveAndClose();
     var blob = copy.getAs(D2.MIME_PDF).setName(fileName);
     return folder.createFile(blob);
@@ -439,6 +456,13 @@ function runD2Issue(spreadsheet, services, now) {
     } catch (e) {
       return { message: '保存フォルダかひな形を開けません。設定の URL と共有を確かめてください' };
     }
+    if (templateFile.getMimeType() !== D2.MIME_GDOC) {
+      return { message: 'ひな形の URL が Google ドキュメントではありません' };
+    }
+    var myEmail = services.Session.getEffectiveUser().getEmail();
+    if (settings.mode === 'テスト' && !myEmail) {
+      return { message: 'テストモードの送り先（自分のメールアドレス）が分かりません。スクリプトの持ち主のアカウントで押してください' };
+    }
 
     var values = sheetValues_(formSheet);
     if (values.length === 0) return { message: '申込みのシートが空です' };
@@ -474,29 +498,44 @@ function runD2Issue(spreadsheet, services, now) {
     for (var r = 1; r < values.length; r++) numbers.push(values[r][idx['領収書番号']]);
     for (var l = 1; l < logRows.length; l++) numbers.push(logRows[l][1]);
 
-    var myEmail = services.Session.getEffectiveUser().getEmail();
-
     for (var j = 0; j < todo.length; j++) {
       var job = todo[j];
       var reissueCount = 0;
       var pdfFile;
-      if (job.action === 'new') {
-        job.number = nextReceiptNumber(numbers, job.paidOn.getFullYear());
-        numbers.push(job.number);
-      }
-      if (job.action === 'reissue') reissueCount = countReissues(logRows, job.number) + 1;
-      else if (job.action === 'resend') reissueCount = countReissues(logRows, job.number);
+      var assigned = false;
+      try {
+        if (job.action === 'new') {
+          job.number = nextReceiptNumber(numbers, job.paidOn.getFullYear());
+          numbers.push(job.number);
+          assigned = true;
+        }
+        if (job.action === 'reissue') reissueCount = countReissues(logRows, job.number) + 1;
+        else if (job.action === 'resend') reissueCount = countReissues(logRows, job.number);
 
-      if (job.action === 'resend') {
-        pdfFile = services.DriveApp.getFileById(idFromUrl(job.pdf));
-      } else {
-        var name = buildFileName(job.number, reissueCount, job.addressee);
-        var values2 = buildPlaceholders(job, settings, now, reissueCount);
-        pdfFile = createPdf_(services, templateFile, yearFolder_(folder, job.paidOn.getFullYear()), name, values2);
+        if (job.action === 'resend') {
+          var pdfId = idFromUrl(job.pdf);
+          if (!pdfId) throw new Error('送り直す PDF が見つかりません。「再発行」を選んで押してください');
+          pdfFile = services.DriveApp.getFileById(pdfId);
+        } else {
+          var name = buildFileName(job.number, reissueCount, job.addressee);
+          var values2 = buildPlaceholders(job, settings, now, reissueCount);
+          // 年のフォルダは番号の年（再発行で入金日が直されても、同じ番号は同じフォルダ）
+          pdfFile = createPdf_(services, templateFile, yearFolder_(folder, parseReceiptNumber(job.number).year), name, values2);
+        }
+      } catch (prepErr) {
+        // この行だけ飛ばす。新しい番号はまだどこにも書いていないので、取り消して次の行に使う
+        if (assigned) numbers.pop();
+        var msg = (prepErr && prepErr.message) || String(prepErr);
+        plan.errors.push({ row: job.row, name: job.name, message: 'PDF を作れませんでした：' + msg, action: job.action });
+        if (job.action === 'new') writeCells_(formSheet, job.row, idx, { 状態: D2.STATUS_ERROR_PREFIX + 'PDF を作れませんでした' });
+        counts.error++;
+        continue;
       }
 
+      // メールを送ったら、すぐにこの行の状態を書く（途中で止まっても、次に押したとき二重に送らないため）
       var mail = buildMail(job, settings, myEmail);
       var ok = true;
+      var failReason = '';
       try {
         services.MailApp.sendEmail({
           to: mail.to, subject: mail.subject, body: mail.body, name: mail.name,
@@ -504,13 +543,14 @@ function runD2Issue(spreadsheet, services, now) {
         });
       } catch (err) {
         ok = false;
+        failReason = String((err && err.message) || err).slice(0, 100);
       }
 
       var cells = { 領収書番号: job.number, 状態: ok ? D2.STATUS_DONE : D2.STATUS_FAILED, 発行日時: now, PDF: pdfFile.getUrl() };
-      if (job.action === 'reissue') cells['再発行'] = '';
+      if (job.action !== 'resend') cells['再発行'] = ''; // 初めての発行で「する」が選ばれていても、次に押したとき再発行しない
       writeCells_(formSheet, job.row, idx, cells);
 
-      var result = !ok ? '送信失敗' : job.action === 'resend' ? '送り直し' : job.action === 'reissue' ? '再発行' : '発行';
+      var result = !ok ? '送信失敗（' + failReason + '）' : job.action === 'resend' ? '送り直し' : job.action === 'reissue' ? '再発行' : '発行';
       var logRow = [now, job.number, reissueCount, job.addressee, job.kind, job.amount, mail.to, result, pdfFile.getUrl()];
       logSheet.appendRow(logRow);
       logRows.push(logRow);
@@ -604,23 +644,28 @@ function setupD2Sheets(spreadsheet, services) {
   }
   var settingsValues = sheetValues_(settingsSheet);
   var settings = readSettings(settingsValues);
-  var rowOf = function (key) {
-    for (var i = 1; i < settingsValues.length; i++) if (normalizeText(settingsValues[i][0]) === key) return i + 1;
-    return 0;
+  // 項目の行の値を書く。項目の行がなければ下に足す
+  var writeSetting = function (key, value) {
+    for (var i = 1; i < settingsValues.length; i++) {
+      if (normalizeText(settingsValues[i][0]) === key) {
+        settingsSheet.getRange(i + 1, 2, 1, 1).setValues([[value]]);
+        return;
+      }
+    }
+    settingsSheet.appendRow([key, value]);
+    settingsValues.push([key, value]);
   };
 
   var folder = null;
   if (!settings.folderId) {
     folder = services.DriveApp.createFolder('D2 領収書');
-    var fr = rowOf('保存フォルダのURL');
-    if (fr) settingsSheet.getRange(fr, 2, 1, 1).setValues([[folder.getUrl()]]);
+    writeSetting('保存フォルダのURL', folder.getUrl());
     done.push('保存フォルダ');
   }
   if (!settings.templateId) {
     folder = folder || services.DriveApp.getFolderById(settings.folderId);
     var file = createTemplateDoc_(services, folder);
-    var tr = rowOf('ひな形のURL');
-    if (tr) settingsSheet.getRange(tr, 2, 1, 1).setValues([[file.getUrl()]]);
+    writeSetting('ひな形のURL', file.getUrl());
     done.push('領収書のひな形');
   }
 

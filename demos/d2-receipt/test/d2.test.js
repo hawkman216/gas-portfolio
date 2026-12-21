@@ -51,7 +51,9 @@ function makeSpreadsheet(sheets = {}) {
   };
 }
 
-function makeServices({ quota = 100, failTo = [], lock = true, badIds = [] } = {}) {
+const PLACEHOLDERS = ['宛名', '金額', '入金日', '但し書き', '番号', '発行日', '団体名', '所在地', '発行者', '再発行'];
+
+function makeServices({ quota = 100, failTo = [], lock = true, badIds = [], failDoc = false, myEmail = 'me@example.com' } = {}) {
   let seq = 0;
   const files = new Map();
   const folders = new Map();
@@ -70,6 +72,7 @@ function makeServices({ quota = 100, failTo = [], lock = true, badIds = [] } = {
       getId: () => id,
       getName: () => f.name,
       getUrl: () => `https://drive.google.com/file/d/${id}/view`,
+      getMimeType: () => (f.kind === 'doc' ? 'application/vnd.google-apps.document' : f.kind === 'pdf' ? 'application/pdf' : 'text/plain'),
       setTrashed: (t) => trashed.push({ id, name: f.name, t }),
       makeCopy: (copyName, folder) => {
         const c = makeFile(copyName, 'doc', { folder: folder.name });
@@ -127,13 +130,30 @@ function makeServices({ quota = 100, failTo = [], lock = true, badIds = [] } = {
     createFolder: (n) => makeFolder(n),
   };
   const DocumentApp = {
+    // 本文はひな形の差し込み位置を並べた1つの文字。findText は本物と同じく正規表現の文字列で探す
     openById: (id) => {
-      const doc = { id, replaced: {}, saved: false };
+      if (failDoc) throw new Error('文書を開けません');
+      const doc = { id, replaced: {}, saved: false, text: PLACEHOLDERS.map((k) => `{{${k}}}`).join('|') };
       docs.push(doc);
+      let last = '';
+      const element = {
+        asText: () => ({
+          deleteText: (s, e) => {
+            last = doc.text.slice(s, e + 1);
+            doc.replaced[last] = '';
+            doc.text = doc.text.slice(0, s) + doc.text.slice(e + 1);
+          },
+          insertText: (s, v) => {
+            doc.replaced[last] = v;
+            doc.text = doc.text.slice(0, s) + v + doc.text.slice(s);
+          },
+        }),
+      };
       return {
         getBody: () => ({
-          replaceText: (pattern, value) => {
-            doc.replaced[pattern.replace(/\\/g, '')] = value;
+          findText: (pattern) => {
+            const m = new RegExp(pattern).exec(doc.text);
+            return m ? { getElement: () => element, getStartOffset: () => m.index, getEndOffsetInclusive: () => m.index + m[0].length - 1 } : null;
           },
         }),
         saveAndClose: () => {
@@ -151,13 +171,13 @@ function makeServices({ quota = 100, failTo = [], lock = true, badIds = [] } = {
   const MailApp = {
     getRemainingDailyQuota: () => quota,
     sendEmail: (m) => {
-      if (failTo.includes(m.to)) throw new Error('送れません');
+      if (failTo.includes(m.to)) throw new Error('宛先が見つかりません');
       sent.push(m);
     },
   };
   const locks = { released: 0 };
   const LockService = { getScriptLock: () => ({ tryLock: () => lock, releaseLock: () => locks.released++ }) };
-  const Session = { getEffectiveUser: () => ({ getEmail: () => 'me@example.com' }) };
+  const Session = { getEffectiveUser: () => ({ getEmail: () => myEmail }) };
   return {
     services: { DriveApp, DocumentApp, MailApp, LockService, Session },
     root,
@@ -366,6 +386,13 @@ describe('差し込み・PDF・メール', () => {
     expect(r['{{団体名}}']).toBe('（架空）みどり地域ネットワーク');
     expect(r['{{再発行}}']).toBe('');
     expect(env.docs[0].saved).toBe(true);
+    expect(env.docs[0].text).not.toContain('{{'); // 差し込み位置が残っていない
+  });
+
+  it('差し込む値の $ や \\ は、そのまま文字として入る', () => {
+    const { env, run } = setup([app({ 入金日: new Date(2027, 0, 8), 領収書の宛名: 'A$1\\B会' })]);
+    run();
+    expect(env.docs[0].replaced['{{宛名}}']).toBe('A$1\\B会 様');
   });
 
   it('T24 境界：ファイル名（再発行の回数・使えない文字）', () => {
@@ -480,29 +507,47 @@ describe('上限と止まるとき', () => {
 
   it('T30 境界：メールの残り送信数が足りなければ、その数だけ送って止まる', () => {
     const d = new Date(2027, 0, 8);
-    const { env, run } = setup(Array.from({ length: 5 }, () => app({ 入金日: d })), { quota: 2 });
+    const { form, env, run } = setup(Array.from({ length: 5 }, () => app({ 入金日: d })), { quota: 2 });
     const res = run();
     expect(env.sent.length).toBe(2);
     expect(env.created.length).toBe(2);
     expect(res.message).toContain('上限');
     expect(res.message).toContain('残り3件');
+    expect([2, 3, 4, 5, 6].map((r) => cell(form, r, '領収書番号'))).toEqual(['R2027-0001', 'R2027-0002', '', '', '']);
   });
 
-  it('T31 異常：フォルダ・ひな形が開けない／送信モードが空なら、何も書かずに止まる', () => {
+  describe('T31 異常：設定が悪いときは、何も書かずに止まる', () => {
     const d = new Date(2027, 0, 8);
-    const a = setup([app({ 入金日: d })], { badIds: [] });
-    a.env.services.DriveApp.getFolderById = () => {
-      throw new Error('開けません');
+    const untouched = (t) => {
+      expect(t.env.sent.length).toBe(0);
+      expect(t.env.created.length).toBe(0);
+      expect(t.ss.getSheetByName('確認')).toBeNull();
+      expect(t.ss.getSheetByName('発行ログ')).toBeNull();
     };
-    const before = JSON.stringify(a.form.values);
-    expect(a.run().message).toContain('開けません');
-    expect(JSON.stringify(a.form.values)).toBe(before);
-    expect(a.env.sent.length).toBe(0);
+    const cases = [
+      ['フォルダが開けない', {}, (t) => (t.env.services.DriveApp.getFolderById = () => { throw new Error('x'); }), '開けません'],
+      ['ひな形が開けない', {}, (t) => (t.env.services.DriveApp.getFileById = () => { throw new Error('x'); }), '開けません'],
+      ['ひな形が Google ドキュメントでない', {}, (t) => (t.env.template.kind = 'txt'), 'Google ドキュメントではありません'],
+      ['送信モードが空', { 送信モード: '' }, () => {}, '送信モード'],
+      ['保存フォルダの URL が空', { 保存フォルダのURL: '' }, () => {}, '保存フォルダのURL'],
+      ['ひな形の URL が空', { ひな形のURL: '' }, () => {}, 'ひな形のURL'],
+    ];
+    for (const [label, settings, tweak, expected] of cases) {
+      it(label, () => {
+        const t = setup([app({ 入金日: d })], { settings });
+        tweak(t);
+        const before = JSON.stringify(t.form.values);
+        expect(t.run().message).toContain(expected);
+        expect(JSON.stringify(t.form.values)).toBe(before);
+        untouched(t);
+      });
+    }
 
-    const b = setup([app({ 入金日: d })], { settings: { 送信モード: '' } });
-    expect(b.run().message).toContain('送信モード');
-    expect(b.env.sent.length).toBe(0);
-    expect(b.ss.getSheetByName('確認')).toBeNull();
+    it('テストモードで自分のアドレスが分からない', () => {
+      const t = setup([app({ 入金日: d })], { settings: { 送信モード: 'テスト' }, myEmail: '' });
+      expect(t.run().message).toContain('自分のメールアドレス');
+      untouched(t);
+    });
   });
 
   it('T32 異常：ほかの人が処理中なら何もしない', () => {
@@ -511,10 +556,68 @@ describe('上限と止まるとき', () => {
     expect(env.sent.length).toBe(0);
   });
 
-  it('ロックは処理のあとに必ず外す', () => {
-    const { env, run } = setup([app({ 入金日: new Date(2027, 0, 8) })]);
+  it('ロックは処理のあとに必ず外す（途中でエラーの行があっても）', () => {
+    const { env, run } = setup([app({ 入金日: new Date(2027, 0, 8) })], { failDoc: true });
     run();
     expect(env.locks.released).toBe(1);
+  });
+});
+
+describe('行ごとの失敗で全体を止めない', () => {
+  it('PDF を作れない行はエラーにして、番号を使わずに次の行へ進む', () => {
+    const d = new Date(2027, 0, 8);
+    const t = setup([app({ 入金日: d }), app({ 入金日: d })]);
+    const open = t.env.services.DocumentApp.openById;
+    let calls = 0;
+    t.env.services.DocumentApp.openById = (id) => {
+      calls += 1;
+      if (calls === 1) throw new Error('文書を開けません');
+      return open(id);
+    };
+    const res = t.run();
+    expect(cell(t.form, 2, '状態')).toContain('エラー：PDF');
+    expect(cell(t.form, 2, '領収書番号')).toBe('');
+    expect(cell(t.form, 3, '領収書番号')).toBe('R2027-0001'); // 失敗した行の番号は欠番にしない
+    expect(cell(t.form, 3, '状態')).toBe('発行済み');
+    expect(res.counts.error).toBe(1);
+    expect(t.ss.getSheetByName('確認').values[1][0]).toBe('エラー');
+    expect(t.env.trashed.filter((x) => x.name.startsWith('作業中_')).length).toBe(2); // 失敗しても一時的な文書は消す
+  });
+
+  it('送り直しの行で PDF の欄が空なら、その行だけエラーにする', () => {
+    const d = new Date(2027, 0, 8);
+    const t = setup([app({ 入金日: d, 領収書番号: 'R2027-0001', 状態: '送信失敗' }), app({ 入金日: d })]);
+    const res = t.run();
+    expect(cell(t.form, 2, '状態')).toBe('送信失敗'); // そのまま（直せば送り直せる）
+    expect(cell(t.form, 3, '領収書番号')).toBe('R2027-0002');
+    expect(res.counts.error).toBe(1);
+    expect(t.ss.getSheetByName('確認').values[1][3]).toContain('再発行');
+  });
+
+  it('再発行の行で入金日が空なら、その行だけエラーにする', () => {
+    const t = setup([app({ 領収書番号: 'R2027-0001', 状態: '発行済み', 再発行: 'する' }), app({ 入金日: new Date(2027, 0, 8) })]);
+    const res = t.run();
+    expect(res.counts.error).toBe(1);
+    expect(cell(t.form, 2, '再発行')).toBe('する');
+    expect(cell(t.form, 3, '状態')).toBe('発行済み');
+    expect(t.ss.getSheetByName('確認').values[1][3]).toContain('入金日が空');
+  });
+
+  it('再発行の PDF は番号の年のフォルダに入る（入金日の年を直しても）', () => {
+    const t = setup([app({ 入金日: new Date(2027, 0, 2), 領収書番号: 'R2026-0040', 状態: '発行済み', 再発行: 'する' })]);
+    t.run();
+    expect(t.env.created[0].folder).toBe('2026');
+    expect(t.env.created[0].name).toBe('R2026-0040_再発行1_山田花子様.pdf');
+  });
+
+  it('T15 境界：再発行「する」でも初めての発行なら「（再発行）」をつけない', () => {
+    const t = setup([app({ 入金日: new Date(2027, 0, 8), 再発行: 'する' })]);
+    t.run();
+    expect(t.env.docs[0].replaced['{{再発行}}']).toBe('');
+    expect(t.env.created[0].name).toBe('R2027-0001_山田花子様.pdf');
+    expect(cell(t.form, 2, '再発行')).toBe(''); // 次に押したとき再発行しない
+    t.run();
+    expect(t.env.sent.length).toBe(1);
   });
 });
 
@@ -530,7 +633,7 @@ describe('記録', () => {
     expect(log[0]).toEqual(gas.D2.LOG_HEADER.slice());
     expect(log.slice(1).map((r) => [r[1], r[2], r[7]])).toEqual([
       ['R2027-0001', 0, '発行'],
-      ['R2027-0002', 0, '送信失敗'],
+      ['R2027-0002', 0, '送信失敗（宛先が見つかりません）'],
       ['R2027-0001', 1, '再発行'],
       ['R2027-0002', 0, '送り直し'],
     ]);
